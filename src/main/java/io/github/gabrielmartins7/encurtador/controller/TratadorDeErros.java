@@ -1,6 +1,7 @@
 package io.github.gabrielmartins7.encurtador.controller;
 
 import io.github.gabrielmartins7.encurtador.service.CodigoIndisponivelException;
+import io.github.gabrielmartins7.encurtador.service.LinkNaoEncontradoException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -9,6 +10,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.Map;
 import java.util.TreeMap;
@@ -54,6 +56,29 @@ public class TratadorDeErros {
     public ProblemDetail jsonInvalido(HttpMessageNotReadableException erro) {
         log.warn("JSON ilegivel (400): {}", erro.getMostSpecificCause().getMessage());
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "O corpo da requisição não é um JSON válido");
+    }
+
+    /**
+     * GET /{codigo} com código que não existe ou link vencido. Responde 404 com o motivo no "detail". Ex.:
+     * <pre>
+     * {"status": 404, "title": "Not Found", "detail": "O link aZ3k9Qx expirou em 2027-01-22T12:00:00Z", ...}
+     * </pre>
+     * Log em INFO, não WARN: link velho ou digitado errado é rotina, não problema do sistema.
+     */
+    @ExceptionHandler(LinkNaoEncontradoException.class)
+    public ProblemDetail linkNaoEncontrado(LinkNaoEncontradoException erro) {
+        log.info("404: {}", erro.getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, erro.getMessage());
+    }
+
+    /**
+     * Nenhuma rota casou com o caminho. Ex.: {@code /ab} (curto demais para ser código), {@code /abc-def}
+     * (tem hífen), {@code /favicon.ico}. Sem este handler o Spring responderia 404 num JSON de outro formato;
+     * com ele, todo 404 da API tem a mesma cara (Problem Details).
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ProblemDetail rotaInexistente(NoResourceFoundException erro) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, "Nada encontrado em /" + erro.getResourcePath());
     }
 
     /** Todas as tentativas de código colidiram. 503 = "serviço indisponível agora, tente de novo". */
