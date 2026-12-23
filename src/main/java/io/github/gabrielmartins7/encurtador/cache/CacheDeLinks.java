@@ -1,11 +1,10 @@
 package io.github.gabrielmartins7.encurtador.cache;
 
 import io.github.gabrielmartins7.encurtador.config.EncurtadorProperties;
+import io.github.gabrielmartins7.encurtador.resiliencia.Disjuntor;
 import io.github.gabrielmartins7.encurtador.service.LinkResolvido;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -47,10 +46,8 @@ import java.util.Optional;
  *
  * <p><b>O Redis é opcional.</b> Se ele cair, toda chamada aqui engole o erro, registra no log e devolve "não achei".
  * A API continua funcionando, só que lendo tudo do banco (mais lenta, mas no ar). Para não pagar o timeout em toda
- * requisição, depois de uma falha o cache fica <b>pausado</b> por {@code encurtador.cache.pausa-apos-falha}. É um
- * <i>circuit breaker</i> (disjuntor) feito à mão: como o disjuntor de casa, ele "desarma" depois de um problema e
- * para de mandar corrente por um tempo. Em produção usaríamos uma biblioteca como o Resilience4j, que tem estados
- * intermediários e estatísticas; aqui a versão simples mostra a ideia.
+ * requisição, depois de uma falha o cache fica <b>pausado</b> por {@code encurtador.cache.pausa-apos-falha}, com o
+ * {@link Disjuntor} (circuit breaker) explicado na classe dele.
  *
  * <p><b>Métricas</b> (Micrometer), em {@code GET /actuator/metrics/encurtador.cache?tag=resultado:acerto}:
  * {@code acerto} (achou no Redis), {@code falta} (não achou, foi ao banco), {@code erro} (Redis falhou) e
@@ -58,8 +55,6 @@ import java.util.Optional;
  */
 @Component
 public class CacheDeLinks {
-
-    private static final Logger log = LoggerFactory.getLogger(CacheDeLinks.class);
 
     /** Prefixo das chaves. "aZ3k9Qx" vira "link:aZ3k9Qx". */
     static final String PREFIXO = "link:";
@@ -77,14 +72,8 @@ public class CacheDeLinks {
     private final Counter erros;
     private final Counter pulados;
 
-    /**
-     * Até quando o cache está pausado. {@code Instant.MIN} = "nunca pausou".
-     *
-     * <p>{@code volatile}: várias requisições (threads) leem e escrevem este campo ao mesmo tempo. Sem
-     * {@code volatile}, uma thread poderia continuar vendo o valor antigo, guardado no cache do processador.
-     * Não precisamos de nada mais forte (lock): se duas threads pausarem juntas, o resultado é o mesmo.
-     */
-    private volatile Instant pausadoAte = Instant.MIN;
+    /** Desarma por {@code pausa-apos-falha} quando o Redis falha. Só deste componente (o limitador tem o dele). */
+    private final Disjuntor disjuntor;
 
     public CacheDeLinks(StringRedisTemplate redis, EncurtadorProperties propriedades, Clock relogio,
                         MeterRegistry metricas) {
@@ -97,6 +86,7 @@ public class CacheDeLinks {
         this.faltas = contador(metricas, "falta");
         this.erros = contador(metricas, "erro");
         this.pulados = contador(metricas, "pulado");
+        this.disjuntor = new Disjuntor("cache", configuracao.pausaAposFalha(), relogio);
     }
 
     private static Counter contador(MeterRegistry metricas, String resultado) {
@@ -113,7 +103,7 @@ public class CacheDeLinks {
      *         Para quem chama, os três casos são iguais: "vá ao banco".
      */
     public Optional<LinkResolvido> buscar(String codigo) {
-        if (pausado()) {
+        if (disjuntor.aberto()) {
             pulados.increment();
             return Optional.empty();
         }
@@ -144,7 +134,7 @@ public class CacheDeLinks {
      * </ul>
      */
     public void guardar(LinkResolvido link) {
-        if (pausado()) {
+        if (disjuntor.aberto()) {
             return;
         }
         Duration ateVencer = Duration.between(Instant.now(relogio), link.expiraEm());
@@ -162,7 +152,7 @@ public class CacheDeLinks {
 
     /** Tira o link do cache: {@code DEL link:aZ3k9Qx}. Usado quando o link sumiu do banco. */
     public void remover(String codigo) {
-        if (pausado()) {
+        if (disjuntor.aberto()) {
             return;
         }
         try {
@@ -183,18 +173,9 @@ public class CacheDeLinks {
         return new LinkResolvido(Long.valueOf(partes[0]), codigo, partes[2], Instant.parse(partes[1]));
     }
 
-    private boolean pausado() {
-        return Instant.now(relogio).isBefore(pausadoAte);
-    }
-
-    /**
-     * Registra a falha e "desarma o disjuntor": durante {@code pausa-apos-falha} ninguém tenta o Redis.
-     * O log sai sem a pilha inteira do erro (só a mensagem): com o Redis fora, seriam milhares de pilhas iguais.
-     */
+    /** Conta o erro na métrica e desarma o disjuntor (o log fica por conta dele). */
     private void registrarFalha(String operacao, String codigo, DataAccessException falha) {
         erros.increment();
-        pausadoAte = Instant.now(relogio).plus(configuracao.pausaAposFalha());
-        log.warn("Redis indisponivel ao {} o codigo {} ({}). Cache pausado ate {}; usando so o banco.",
-                operacao, codigo, falha.getMostSpecificCause().getMessage(), pausadoAte);
+        disjuntor.registrarFalha(operacao + " o codigo " + codigo, falha);
     }
 }

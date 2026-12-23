@@ -1,5 +1,6 @@
 package io.github.gabrielmartins7.encurtador.cache;
 
+import io.github.gabrielmartins7.encurtador.RedisDeTeste;
 import io.github.gabrielmartins7.encurtador.TestcontainersConfiguration;
 import io.github.gabrielmartins7.encurtador.model.Link;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
@@ -63,7 +64,7 @@ class CacheDeLinksTest {
     @BeforeEach
     void limpar() {
         repositorio.deleteAll();
-        redis.delete(redis.keys("link:*"));
+        RedisDeTeste.limpar(redis); // cache e contadores do limite
     }
 
     /**

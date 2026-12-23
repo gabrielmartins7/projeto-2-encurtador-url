@@ -41,7 +41,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(properties = {
         "spring.data.redis.host=localhost",
-        "spring.data.redis.port=1" // porta sem ninguém escutando
+        "spring.data.redis.port=1", // porta sem ninguém escutando
+        "encurtador.limite.criar=2" // limite baixo de propósito, para provar que sem Redis ele não bloqueia
 })
 @AutoConfigureMockMvc
 @Import(RedisForaDoArTest.SoPostgres.class)
@@ -132,6 +133,22 @@ class RedisForaDoArTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.components.db.status").value("UP"));
+    }
+
+    /**
+     * Limite sem Redis = libera tudo ("fail open", explicado no LimitadorDeRequisicoes). O limite de criação aqui é 2,
+     * mas 5 POSTs seguidos passam, porque não há onde contar. A métrica "sem-redis" registra cada liberação às cegas.
+     */
+    @Test
+    void limiteLiberaTudoSemRedis() throws Exception {
+        double semRedisAntes = metricas.counter("encurtador.limite", "grupo", "criar", "resultado", "sem-redis").count();
+
+        for (int i = 0; i < 5; i++) {
+            encurtar("https://exemplo.com/" + i); // encurtar() já confere o 200
+        }
+
+        double semRedis = metricas.counter("encurtador.limite", "grupo", "criar", "resultado", "sem-redis").count();
+        assertThat(semRedis - semRedisAntes).isEqualTo(5);
     }
 
     /** POST /shorten-url e devolve só o caminho da URL curta, ex.: "/aZ3k9Qx". */

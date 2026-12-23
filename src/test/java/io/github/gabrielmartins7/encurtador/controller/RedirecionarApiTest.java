@@ -1,6 +1,7 @@
 package io.github.gabrielmartins7.encurtador.controller;
 
 import com.jayway.jsonpath.JsonPath;
+import io.github.gabrielmartins7.encurtador.RedisDeTeste;
 import io.github.gabrielmartins7.encurtador.TestcontainersConfiguration;
 import io.github.gabrielmartins7.encurtador.model.Link;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
@@ -75,14 +76,13 @@ class RedirecionarApiTest {
 
     /**
      * Começa cada teste com banco E Redis vazios. Sem limpar o Redis, um link que um teste deixou no cache
-     * poderia responder no teste seguinte, mesmo depois do deleteAll no banco.
-     * {@code keys("link:*")} lista as chaves do cache. Em produção o KEYS é proibido (varre o Redis inteiro e
-     * trava o servidor enquanto isso); em teste, com meia dúzia de chaves, não tem problema.
+     * poderia responder no teste seguinte, mesmo depois do deleteAll no banco, e os contadores do limite
+     * de requisições somariam entre os testes.
      */
     @BeforeEach
     void limpar() {
         repositorio.deleteAll();
-        redis.delete(redis.keys("link:*"));
+        RedisDeTeste.limpar(redis); // cache e contadores do limite
     }
 
     /**

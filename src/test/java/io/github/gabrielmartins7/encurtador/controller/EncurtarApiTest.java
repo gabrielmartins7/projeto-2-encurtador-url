@@ -1,5 +1,6 @@
 package io.github.gabrielmartins7.encurtador.controller;
 
+import io.github.gabrielmartins7.encurtador.RedisDeTeste;
 import io.github.gabrielmartins7.encurtador.TestcontainersConfiguration;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -61,10 +63,18 @@ class EncurtarApiTest {
     @Autowired
     LinkRepository repositorio;
 
-    /** Começa cada teste com a tabela vazia: um teste não interfere no outro. */
+    @Autowired
+    StringRedisTemplate redis;
+
+    /**
+     * Começa cada teste com a tabela e o Redis vazios: um teste não interfere no outro. O Redis precisa ser limpo
+     * por causa do limite de 10 POSTs por minuto por IP (etapa 8): com o relógio parado, os POSTs de todos os
+     * testes cairiam na mesma janela e logo daria 429.
+     */
     @BeforeEach
-    void limparBanco() {
+    void limpar() {
         repositorio.deleteAll();
+        RedisDeTeste.limpar(redis);
     }
 
     /**

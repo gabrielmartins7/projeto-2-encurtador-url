@@ -36,6 +36,7 @@ import java.time.Duration;
  * @param tamanhoCodigo quantos caracteres tem o código. O desafio exige de 5 a 10.
  * @param tentativas    quantas vezes tentar um código novo quando o sorteado já existe (colisão).
  * @param cache         configurações do cache no Redis (grupo "encurtador.cache.*"), veja {@link Cache}.
+ * @param limite        limite de requisições por IP (grupo "encurtador.limite.*"), veja {@link Limite}.
  */
 @Validated
 @ConfigurationProperties("encurtador")
@@ -46,7 +47,8 @@ public record EncurtadorProperties(
         @DefaultValue("5") @Min(1) int tentativas,
         // @DefaultValue sem valor num record aninhado = "crie o Cache com os padrões dele" quando nada for
         // configurado. @Valid faz a validação descer para dentro do Cache.
-        @DefaultValue @Valid Cache cache) {
+        @DefaultValue @Valid Cache cache,
+        @DefaultValue @Valid Limite limite) {
 
     /**
      * Grupo aninhado: as chaves ficam {@code encurtador.cache.ttl} e {@code encurtador.cache.pausa-apos-falha}.
@@ -60,6 +62,30 @@ public record EncurtadorProperties(
      */
     public record Cache(
             @DefaultValue("1h") @NotNull Duration ttl,
+            @DefaultValue("30s") @NotNull Duration pausaAposFalha) {
+    }
+
+    /**
+     * Limite de requisições por IP (rate limit). Chaves: {@code encurtador.limite.ativo}, {@code .janela},
+     * {@code .criar}, {@code .abrir} e {@code .pausa-apos-falha}. Ex. por variável de ambiente:
+     * {@code ENCURTADOR_LIMITE_ATIVO=false} (desliga, útil no teste de carga da etapa 10).
+     *
+     * <p>Com os padrões: cada IP pode criar 10 links e abrir 120 links por minuto. A 11ª criação no mesmo minuto
+     * recebe 429 Too Many Requests.
+     *
+     * @param ativo          liga ou desliga o limite inteiro.
+     * @param janela         o tamanho da janela de contagem, ex.: 1m. O contador zera a cada janela.
+     * @param criar          quantos POST /shorten-url um IP pode fazer por janela. Baixo: criar link custa
+     *                       um INSERT e é o que um spammer faria em massa.
+     * @param abrir          quantos GET /{codigo} um IP pode fazer por janela. Alto: é o uso normal (cliques), mas
+     *                       ainda freia quem fica chutando códigos aleatórios.
+     * @param pausaAposFalha depois de uma falha do Redis, por quanto tempo o limitador nem tenta (libera tudo).
+     */
+    public record Limite(
+            @DefaultValue("true") boolean ativo,
+            @DefaultValue("1m") @NotNull Duration janela,
+            @DefaultValue("10") @Min(1) int criar,
+            @DefaultValue("120") @Min(1) int abrir,
             @DefaultValue("30s") @NotNull Duration pausaAposFalha) {
     }
 }

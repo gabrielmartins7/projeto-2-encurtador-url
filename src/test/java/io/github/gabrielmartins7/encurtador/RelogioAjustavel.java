@@ -37,6 +37,11 @@ public class RelogioAjustavel extends Clock {
         agora.updateAndGet(instante -> instante.plus(quanto));
     }
 
+    /** Põe o relógio num instante exato. Ex.: {@code ajustar(Instant.parse("2026-12-23T12:00:00Z"))}. */
+    public void ajustar(Instant instante) {
+        agora.set(instante);
+    }
+
     @Override
     public Instant instant() {
         return agora.get();
