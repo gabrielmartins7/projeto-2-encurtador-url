@@ -54,8 +54,11 @@ public record EncurtadorProperties(
 
     /**
      * Grupo aninhado: as chaves ficam {@code encurtador.cache.ttl} e {@code encurtador.cache.pausa-apos-falha}.
-     * Por variável de ambiente: {@code ENCURTADOR_CACHE_TTL=10m}, {@code ENCURTADOR_CACHE_PAUSAAPOSFALHA=1m}.
+     * Por variável de ambiente: {@code ENCURTADOR_CACHE_ATIVO=false}, {@code ENCURTADOR_CACHE_TTL=10m}, {@code ENCURTADOR_CACHE_PAUSAAPOSFALHA=1m}.
      *
+     * @param ativo           liga ou desliga o cache. Desligado ({@code ENCURTADOR_CACHE_ATIVO=false}), toda leitura vai ao
+     *                        banco e nada é gravado no Redis. Serve para o teste de carga da etapa 10 comparar
+     *                        "com cache" e "sem cache" com o mesmo código.
      * @param ttl             tempo máximo que um link fica no Redis (TTL = "time to live"). Depois disso o Redis
      *                        apaga a chave sozinho e a próxima leitura vai ao banco. Se o link vence antes, o TTL
      *                        é encurtado até o vencimento (veja {@code CacheDeLinks.guardar}).
@@ -63,6 +66,7 @@ public record EncurtadorProperties(
      *                        Evita que cada requisição perca tempo esperando um Redis que está fora do ar.
      */
     public record Cache(
+            @DefaultValue("true") boolean ativo,
             @DefaultValue("1h") @NotNull Duration ttl,
             @DefaultValue("30s") @NotNull Duration pausaAposFalha) {
     }

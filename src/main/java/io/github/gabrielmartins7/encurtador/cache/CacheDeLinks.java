@@ -50,8 +50,9 @@ import java.util.Optional;
  * {@link Disjuntor} (circuit breaker) explicado na classe dele.
  *
  * <p><b>Métricas</b> (Micrometer), em {@code GET /actuator/metrics/encurtador.cache?tag=resultado:acerto}:
- * {@code acerto} (achou no Redis), {@code falta} (não achou, foi ao banco), {@code erro} (Redis falhou) e
- * {@code pulado} (cache pausado). A taxa de acerto = acerto / (acerto + falta) diz se o cache está valendo a pena.
+ * {@code acerto} (achou no Redis), {@code falta} (não achou, foi ao banco), {@code erro} (Redis falhou),
+ * {@code pulado} (cache pausado pelo disjuntor) e {@code desligado} (encurtador.cache.ativo=false).
+ * A taxa de acerto = acerto / (acerto + falta) diz se o cache está valendo a pena.
  */
 @Component
 public class CacheDeLinks {
@@ -71,6 +72,7 @@ public class CacheDeLinks {
     private final Counter faltas;
     private final Counter erros;
     private final Counter pulados;
+    private final Counter desligados;
 
     /** Desarma por {@code pausa-apos-falha} quando o Redis falha. Só deste componente (o limitador tem o dele). */
     private final Disjuntor disjuntor;
@@ -86,6 +88,7 @@ public class CacheDeLinks {
         this.faltas = contador(metricas, "falta");
         this.erros = contador(metricas, "erro");
         this.pulados = contador(metricas, "pulado");
+        this.desligados = contador(metricas, "desligado");
         this.disjuntor = new Disjuntor("cache", configuracao.pausaAposFalha(), relogio);
     }
 
@@ -103,6 +106,10 @@ public class CacheDeLinks {
      *         Para quem chama, os três casos são iguais: "vá ao banco".
      */
     public Optional<LinkResolvido> buscar(String codigo) {
+        if (!configuracao.ativo()) { // encurtador.cache.ativo=false: finge que nunca acha, todo GET vai ao banco
+            desligados.increment();
+            return Optional.empty();
+        }
         if (disjuntor.aberto()) {
             pulados.increment();
             return Optional.empty();
@@ -134,7 +141,7 @@ public class CacheDeLinks {
      * </ul>
      */
     public void guardar(LinkResolvido link) {
-        if (disjuntor.aberto()) {
+        if (!configuracao.ativo() || disjuntor.aberto()) {
             return;
         }
         Duration ateVencer = Duration.between(Instant.now(relogio), link.expiraEm());
@@ -152,7 +159,7 @@ public class CacheDeLinks {
 
     /** Tira o link do cache: {@code DEL link:aZ3k9Qx}. Usado quando o link sumiu do banco. */
     public void remover(String codigo) {
-        if (disjuntor.aberto()) {
+        if (!configuracao.ativo() || disjuntor.aberto()) {
             return;
         }
         try {
