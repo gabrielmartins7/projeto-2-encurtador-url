@@ -1,0 +1,66 @@
+package io.github.gabrielmartins7.encurtador.controller;
+
+import io.github.gabrielmartins7.encurtador.service.CodigoIndisponivelException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Transforma exceções em respostas HTTP, num lugar só, para todos os controllers.
+ *
+ * <p>Diferente do projeto 1 (que respondia sem corpo, como o desafio pedia), aqui o erro volta no formato
+ * <b>Problem Details</b> (RFC 9457), o padrão da web para erros de API, que o Spring suporta com
+ * {@link ProblemDetail}. A resposta sai com {@code Content-Type: application/problem+json}. Exemplo de 400:
+ * <pre>
+ * {
+ *   "type": "about:blank",
+ *   "title": "Bad Request",
+ *   "status": 400,
+ *   "detail": "Dados inválidos",
+ *   "instance": "/shorten-url",
+ *   "erros": { "url": "a url deve começar com http:// ou https://" }
+ * }
+ * </pre>
+ */
+@RestControllerAdvice
+public class TratadorDeErros {
+
+    private static final Logger log = LoggerFactory.getLogger(TratadorDeErros.class);
+
+    /** Falhou o {@code @Valid}: campo vazio, URL sem http, URL longa demais. Responde 400 com o motivo por campo. */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail dadosInvalidos(MethodArgumentNotValidException erro) {
+        // TreeMap deixa os campos em ordem alfabética: a resposta sai sempre igual, bom para testes.
+        Map<String, String> erros = new TreeMap<>();
+        erro.getBindingResult().getFieldErrors()
+                .forEach(campo -> erros.put(campo.getField(), campo.getDefaultMessage()));
+
+        var problema = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Dados inválidos");
+        problema.setProperty("erros", erros); // campo extra, além dos padrão do RFC
+        log.warn("Pedido recusado (400): {}", erros);
+        return problema;
+    }
+
+    /** O corpo não é JSON (ex.: "abc", JSON cortado, corpo vazio). Responde 400. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ProblemDetail jsonInvalido(HttpMessageNotReadableException erro) {
+        log.warn("JSON ilegivel (400): {}", erro.getMostSpecificCause().getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "O corpo da requisição não é um JSON válido");
+    }
+
+    /** Todas as tentativas de código colidiram. 503 = "serviço indisponível agora, tente de novo". */
+    @ExceptionHandler(CodigoIndisponivelException.class)
+    public ProblemDetail semCodigoLivre(CodigoIndisponivelException erro) {
+        log.error(erro.getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "Não foi possível gerar um código agora. Tente novamente.");
+    }
+}
