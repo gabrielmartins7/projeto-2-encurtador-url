@@ -2,6 +2,7 @@ package io.github.gabrielmartins7.encurtador.service;
 
 import io.github.gabrielmartins7.encurtador.cache.CacheDeLinks;
 import io.github.gabrielmartins7.encurtador.config.EncurtadorProperties;
+import io.github.gabrielmartins7.encurtador.contagem.ContadorDeAcessos;
 import io.github.gabrielmartins7.encurtador.model.Link;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
 import org.slf4j.Logger;
@@ -35,15 +36,18 @@ public class LinkService {
     private final EncurtadorProperties propriedades;
     private final Clock relogio;
     private final CacheDeLinks cache;
+    private final ContadorDeAcessos contador;
 
-    // Injeção pelo construtor: o Spring vê os 5 parâmetros e entrega os beans correspondentes.
+    // Injeção pelo construtor: o Spring vê os 6 parâmetros e entrega os beans correspondentes.
     public LinkService(LinkRepository repositorio, GeradorDeCodigo gerador,
-                       EncurtadorProperties propriedades, Clock relogio, CacheDeLinks cache) {
+                       EncurtadorProperties propriedades, Clock relogio, CacheDeLinks cache,
+                       ContadorDeAcessos contador) {
         this.repositorio = repositorio;
         this.gerador = gerador;
         this.propriedades = propriedades;
         this.relogio = relogio;
         this.cache = cache;
+        this.contador = contador;
     }
 
     /**
@@ -100,12 +104,9 @@ public class LinkService {
      * acesso. A checagem de vencimento roda SEMPRE, mesmo para o que veio do cache: o TTL do Redis já some com a
      * chave no vencimento, mas não confiamos só nele (relógios de máquinas diferentes podem divergir uns segundos).
      *
-     * <p><b>Sem {@code @Transactional}:</b> são comandos independentes (um SELECT e um UPDATE). O
-     * {@code somarAcesso} já abre a própria transação. Uma transação em volta só seguraria a conexão por mais tempo.
-     *
-     * <p><b>O que o cache ainda NÃO resolve:</b> o UPDATE do contador continua indo ao banco em todo clique. Na etapa 9
-     * a contagem sai do caminho da requisição (assíncrona), e aí o redirecionamento com acerto de cache não toca no
-     * banco nenhuma vez.
+     * <p><b>A contagem é assíncrona (etapa 9):</b> o clique só é anotado na memória pelo {@link ContadorDeAcessos}, que
+     * grava no banco em lote a cada poucos segundos. Com acerto de cache, este método não toca no banco nenhuma vez.
+     * Até a etapa 8 era um {@code UPDATE} por clique, antes de responder o 302.
      *
      * @return o link válido; o controller usa {@code urlOriginal()} no header Location.
      * @throws LinkNaoEncontradoException se o código não existe ou o link já venceu.
@@ -119,13 +120,9 @@ public class LinkService {
             throw LinkNaoEncontradoException.expirado(codigo, link.expiraEm());
         }
 
-        // UPDATE link SET acessos = acessos + 1 WHERE id = ?  (atômico, veja o comentário no LinkRepository).
-        // Devolve quantas linhas mudaram. 0 = o link estava no cache mas não está mais no banco (foi apagado).
-        // Aí o cache está velho: tiramos a chave e respondemos 404, como se nunca tivesse existido.
-        if (repositorio.somarAcesso(link.id()) == 0) {
-            cache.remover(codigo);
-            throw LinkNaoEncontradoException.inexistente(codigo);
-        }
+        // Só anota na memória (nanossegundos). O lote vai ao banco depois, em segundo plano. Se o link tiver sido
+        // apagado do banco, é o lote que percebe (UPDATE altera 0 linhas) e tira o link do cache.
+        contador.registrar(link);
         return link;
     }
 

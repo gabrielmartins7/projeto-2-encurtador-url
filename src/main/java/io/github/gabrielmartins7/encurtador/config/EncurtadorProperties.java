@@ -37,6 +37,7 @@ import java.time.Duration;
  * @param tentativas    quantas vezes tentar um código novo quando o sorteado já existe (colisão).
  * @param cache         configurações do cache no Redis (grupo "encurtador.cache.*"), veja {@link Cache}.
  * @param limite        limite de requisições por IP (grupo "encurtador.limite.*"), veja {@link Limite}.
+ * @param contagem      contagem de acessos em lote (grupo "encurtador.contagem.*"), veja {@link Contagem}.
  */
 @Validated
 @ConfigurationProperties("encurtador")
@@ -48,7 +49,8 @@ public record EncurtadorProperties(
         // @DefaultValue sem valor num record aninhado = "crie o Cache com os padrões dele" quando nada for
         // configurado. @Valid faz a validação descer para dentro do Cache.
         @DefaultValue @Valid Cache cache,
-        @DefaultValue @Valid Limite limite) {
+        @DefaultValue @Valid Limite limite,
+        @DefaultValue @Valid Contagem contagem) {
 
     /**
      * Grupo aninhado: as chaves ficam {@code encurtador.cache.ttl} e {@code encurtador.cache.pausa-apos-falha}.
@@ -87,5 +89,16 @@ public record EncurtadorProperties(
             @DefaultValue("10") @Min(1) int criar,
             @DefaultValue("120") @Min(1) int abrir,
             @DefaultValue("30s") @NotNull Duration pausaAposFalha) {
+    }
+
+    /**
+     * Contagem de acessos assíncrona (etapa 9). Chave: {@code encurtador.contagem.intervalo}.
+     *
+     * @param intervalo de quanto em quanto tempo os cliques acumulados em memória são gravados no banco, num lote só.
+     *                  Menor = contador mais "fresco" no banco e menos cliques perdidos se a aplicação morrer de
+     *                  repente. Maior = menos idas ao banco. 5s é um bom meio-termo.
+     */
+    public record Contagem(
+            @DefaultValue("5s") @NotNull Duration intervalo) {
     }
 }

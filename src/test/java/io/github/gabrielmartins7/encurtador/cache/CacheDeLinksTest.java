@@ -2,6 +2,7 @@ package io.github.gabrielmartins7.encurtador.cache;
 
 import io.github.gabrielmartins7.encurtador.RedisDeTeste;
 import io.github.gabrielmartins7.encurtador.TestcontainersConfiguration;
+import io.github.gabrielmartins7.encurtador.contagem.ContadorDeAcessos;
 import io.github.gabrielmartins7.encurtador.model.Link;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -56,6 +57,9 @@ class CacheDeLinksTest {
 
     @Autowired
     StringRedisTemplate redis;
+
+    @Autowired
+    ContadorDeAcessos contadorDeAcessos;
 
     /** Onde o Micrometer guarda as métricas. O mesmo que o /actuator/metrics consulta. */
     @Autowired
@@ -134,19 +138,26 @@ class CacheDeLinksTest {
     }
 
     /**
-     * Link apagado do banco depois de entrar no cache: o UPDATE do contador não acha a linha (0 alteradas), o
-     * service tira a chave do Redis e responde 404. Sem isso, o cache seguiria redirecionando por até 1h.
+     * Link apagado do banco depois de entrar no cache. É a consistência eventual na prática:
+     * <ol>
+     *   <li>logo depois de apagar, o cache ainda redireciona (302): ninguém avisou o Redis;</li>
+     *   <li>o lote de acessos roda, o UPDATE não acha a linha (0 alteradas) e o contador tira a chave do Redis;</li>
+     *   <li>a partir daí, 404.</li>
+     * </ol>
+     * Sem o passo 2, o cache seguiria redirecionando até o TTL acabar (até 1h).
      */
     @Test
-    void linkApagadoDoBancoSaiDoCache() throws Exception {
+    void linkApagadoDoBancoSaiDoCacheNoProximoLote() throws Exception {
         gravar("Apaga01", AGORA.plus(Duration.ofDays(30)));
         mvc.perform(get("/Apaga01")).andExpect(status().isFound());
-        assertThat(redis.hasKey("link:Apaga01")).isTrue();
+        contadorDeAcessos.descarregar();
 
         repositorio.deleteAll();
 
-        mvc.perform(get("/Apaga01")).andExpect(status().isNotFound());
+        mvc.perform(get("/Apaga01")).andExpect(status().isFound()); // 1. ainda no cache
+        contadorDeAcessos.descarregar();                                      // 2. o lote percebe que o link sumiu
         assertThat(redis.hasKey("link:Apaga01")).isFalse();
+        mvc.perform(get("/Apaga01")).andExpect(status().isNotFound()); // 3. agora 404
     }
 
     /** URL com "|" no meio volta inteira do cache (o split corta só nas 2 primeiras barras). */

@@ -3,6 +3,7 @@ package io.github.gabrielmartins7.encurtador.controller;
 import com.jayway.jsonpath.JsonPath;
 import io.github.gabrielmartins7.encurtador.RedisDeTeste;
 import io.github.gabrielmartins7.encurtador.TestcontainersConfiguration;
+import io.github.gabrielmartins7.encurtador.contagem.ContadorDeAcessos;
 import io.github.gabrielmartins7.encurtador.model.Link;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
 import io.github.gabrielmartins7.encurtador.service.LinkService;
@@ -70,6 +71,10 @@ class RedirecionarApiTest {
 
     @Autowired
     LinkService servico;
+
+    /** Desde a etapa 9 os cliques ficam na memória até o lote ir ao banco; os testes forçam o lote na hora. */
+    @Autowired
+    ContadorDeAcessos contador;
 
     @Autowired
     StringRedisTemplate redis;
@@ -185,8 +190,8 @@ class RedirecionarApiTest {
     }
 
     /**
-     * Prova que o contador não perde cliques com acessos ao mesmo tempo (o "lost update" explicado no
-     * LinkRepository.somarAcesso).
+     * Prova que o contador não perde cliques com acessos ao mesmo tempo (o "lost update" da etapa 5). Desde a etapa 9
+     * quem soma é o {@code merge} atômico do ConcurrentHashMap, na memória, e o lote leva o total ao banco.
      *
      * <p>Como funciona:
      * <ol>
@@ -194,7 +199,7 @@ class RedirecionarApiTest {
      *   <li>todas esperam no {@link CountDownLatch} "largada", como corredores na linha de partida;</li>
      *   <li>{@code largada.countDown()} solta todas juntas, e cada uma chama {@code servico.resolver}.</li>
      * </ol>
-     * Se a soma fosse feita no Java (ler, somar, gravar), o resultado sairia menor que 50. Com o UPDATE atômico,
+     * Se a soma fosse "ler, somar, gravar" sem proteção, o resultado sairia menor que 50. Com o merge atômico,
      * dá 50 sempre.
      */
     @Test
@@ -224,6 +229,7 @@ class RedirecionarApiTest {
 
     /** Relê o link do banco (não do objeto em memória) para ver o contador de verdade. */
     private long acessosDe(String codigo) {
+        contador.descarregar(); // grava os cliques pendentes antes de ler (não espera os 5 s do agendador)
         return repositorio.findByCodigo(codigo).orElseThrow().getAcessos();
     }
 }
