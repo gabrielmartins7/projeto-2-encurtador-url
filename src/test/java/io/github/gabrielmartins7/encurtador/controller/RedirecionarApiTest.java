@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -69,9 +70,19 @@ class RedirecionarApiTest {
     @Autowired
     LinkService servico;
 
+    @Autowired
+    StringRedisTemplate redis;
+
+    /**
+     * Começa cada teste com banco E Redis vazios. Sem limpar o Redis, um link que um teste deixou no cache
+     * poderia responder no teste seguinte, mesmo depois do deleteAll no banco.
+     * {@code keys("link:*")} lista as chaves do cache. Em produção o KEYS é proibido (varre o Redis inteiro e
+     * trava o servidor enquanto isso); em teste, com meia dúzia de chaves, não tem problema.
+     */
     @BeforeEach
-    void limparBanco() {
+    void limpar() {
         repositorio.deleteAll();
+        redis.delete(redis.keys("link:*"));
     }
 
     /**

@@ -1,5 +1,6 @@
 package io.github.gabrielmartins7.encurtador.service;
 
+import io.github.gabrielmartins7.encurtador.cache.CacheDeLinks;
 import io.github.gabrielmartins7.encurtador.config.EncurtadorProperties;
 import io.github.gabrielmartins7.encurtador.model.Link;
 import io.github.gabrielmartins7.encurtador.repository.LinkRepository;
@@ -33,14 +34,16 @@ public class LinkService {
     private final GeradorDeCodigo gerador;
     private final EncurtadorProperties propriedades;
     private final Clock relogio;
+    private final CacheDeLinks cache;
 
-    // Injeção pelo construtor: o Spring vê os 4 parâmetros e entrega os beans correspondentes.
+    // Injeção pelo construtor: o Spring vê os 5 parâmetros e entrega os beans correspondentes.
     public LinkService(LinkRepository repositorio, GeradorDeCodigo gerador,
-                       EncurtadorProperties propriedades, Clock relogio) {
+                       EncurtadorProperties propriedades, Clock relogio, CacheDeLinks cache) {
         this.repositorio = repositorio;
         this.gerador = gerador;
         this.propriedades = propriedades;
         this.relogio = relogio;
+        this.cache = cache;
     }
 
     /**
@@ -85,37 +88,60 @@ public class LinkService {
     /**
      * Descobre para onde o código leva e conta o acesso. É o coração do GET /{codigo}.
      *
-     * <p>Os três caminhos possíveis, com "agora" = 23/12/2026 12:00:
+     * <p>Os caminhos possíveis, com "agora" = 23/12/2026 12:00:
      * <pre>
-     *   resolver("aZ3k9Qx")  link vence em 22/01/2027  → devolve o link, acessos 41 → 42  (o controller responde 302)
-     *   resolver("Velho01")  link venceu em 20/12/2026 → LinkNaoEncontradoException.expirado    (404)
-     *   resolver("naoTem1")  não existe no banco      → LinkNaoEncontradoException.inexistente (404)
+     *   resolver("aZ3k9Qx")  está no Redis, vence em 22/01   → 302, sem SELECT no banco      (acerto de cache)
+     *   resolver("bW4m2Ty")  não está no Redis, está no banco → SELECT, guarda no Redis, 302  (falta de cache)
+     *   resolver("Velho01")  venceu em 20/12/2026            → LinkNaoEncontradoException.expirado    (404)
+     *   resolver("naoTem1")  não existe no banco             → LinkNaoEncontradoException.inexistente (404)
      * </pre>
      *
-     * <p><b>Ordem das checagens:</b> primeiro "existe?", depois "venceu?" e só então soma o acesso. Link expirado
-     * não conta clique: o contador mede redirecionamentos que funcionaram.
+     * <p><b>Ordem das checagens:</b> primeiro "existe?" (cache, depois banco), depois "venceu?" e só então soma o
+     * acesso. A checagem de vencimento roda SEMPRE, mesmo para o que veio do cache: o TTL do Redis já some com a
+     * chave no vencimento, mas não confiamos só nele (relógios de máquinas diferentes podem divergir uns segundos).
      *
-     * <p><b>Sem {@code @Transactional} aqui também:</b> são dois comandos independentes (um SELECT e um UPDATE).
-     * O {@code somarAcesso} já abre a própria transação. Uma transação em volta dos dois só seguraria a conexão
-     * com o banco por mais tempo, sem proteger nada a mais.
+     * <p><b>Sem {@code @Transactional}:</b> são comandos independentes (um SELECT e um UPDATE). O
+     * {@code somarAcesso} já abre a própria transação. Uma transação em volta só seguraria a conexão por mais tempo.
      *
-     * <p>Na etapa 7 o SELECT passa a ser lido do Redis (cache), e na etapa 9 a contagem sai do caminho da
-     * requisição (assíncrona), para o redirecionamento ficar ainda mais rápido.
+     * <p><b>O que o cache ainda NÃO resolve:</b> o UPDATE do contador continua indo ao banco em todo clique. Na etapa 9
+     * a contagem sai do caminho da requisição (assíncrona), e aí o redirecionamento com acerto de cache não toca no
+     * banco nenhuma vez.
      *
-     * @return o link válido; o controller usa {@code getUrlOriginal()} no header Location.
+     * @return o link válido; o controller usa {@code urlOriginal()} no header Location.
      * @throws LinkNaoEncontradoException se o código não existe ou o link já venceu.
      */
-    public Link resolver(String codigo) {
-        // orElseThrow: se o Optional estiver vazio, lança a exceção que a lambda cria; se não, devolve o Link.
-        Link link = repositorio.findByCodigo(codigo)
-                .orElseThrow(() -> LinkNaoEncontradoException.inexistente(codigo));
+    public LinkResolvido resolver(String codigo) {
+        // orElseGet: se o cache devolveu vazio, executa a lambda (banco). Se achou, a lambda nem roda.
+        // Diferente do orElse(...), que calcularia o argumento SEMPRE, indo ao banco mesmo com acerto de cache.
+        LinkResolvido link = cache.buscar(codigo).orElseGet(() -> buscarNoBanco(codigo));
 
         if (link.expirouEm(Instant.now(relogio))) {
-            throw LinkNaoEncontradoException.expirado(codigo, link.getExpiraEm());
+            throw LinkNaoEncontradoException.expirado(codigo, link.expiraEm());
         }
 
-        // UPDATE link SET acessos = acessos + 1 WHERE id = ?  (atômico, veja o comentário no LinkRepository)
-        repositorio.somarAcesso(link.getId());
+        // UPDATE link SET acessos = acessos + 1 WHERE id = ?  (atômico, veja o comentário no LinkRepository).
+        // Devolve quantas linhas mudaram. 0 = o link estava no cache mas não está mais no banco (foi apagado).
+        // Aí o cache está velho: tiramos a chave e respondemos 404, como se nunca tivesse existido.
+        if (repositorio.somarAcesso(link.id()) == 0) {
+            cache.remover(codigo);
+            throw LinkNaoEncontradoException.inexistente(codigo);
+        }
+        return link;
+    }
+
+    /**
+     * Falta de cache: lê do banco e já guarda no Redis para o próximo acesso.
+     * O {@code guardar} não guarda link vencido, então um link velho não ocupa espaço no Redis.
+     *
+     * <p><b>Não guardamos o "não existe"</b> (o chamado cache negativo). Quem chutar códigos aleatórios vai sempre ao
+     * banco. Isso é aceitável porque o SELECT pelo índice único é rápido e porque a etapa 8 (limite de requisições
+     * por IP) freia quem fica chutando.
+     */
+    private LinkResolvido buscarNoBanco(String codigo) {
+        LinkResolvido link = repositorio.findByCodigo(codigo)
+                .map(LinkResolvido::de) // Optional<Link> → Optional<LinkResolvido>
+                .orElseThrow(() -> LinkNaoEncontradoException.inexistente(codigo));
+        cache.guardar(link);
         return link;
     }
 

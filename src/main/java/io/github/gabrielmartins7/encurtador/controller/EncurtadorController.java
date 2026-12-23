@@ -89,7 +89,7 @@ public class EncurtadorController {
         var link = servico.resolver(codigo);
 
         return ResponseEntity.status(HttpStatus.FOUND)               // 302
-                .header(HttpHeaders.LOCATION, link.getUrlOriginal()) // para onde ir
+                .header(HttpHeaders.LOCATION, link.urlOriginal())    // para onde ir
                 .cacheControl(CacheControl.noStore())                // ninguém guarda esta resposta
                 .build();                                            // sem corpo (ResponseEntity<Void>)
     }
