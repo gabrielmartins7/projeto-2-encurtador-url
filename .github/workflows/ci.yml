@@ -1,0 +1,213 @@
+# =====================================================================
+# Esteira (CI) do encurtador de URL.
+#
+# Um "workflow" do GitHub Actions é uma lista de JOBS. Cada job roda numa
+# máquina virtual nova e vazia (o "runner"), que é apagada no final.
+# Este arquivo tem dois jobs:
+#
+#   1. testes -> compila e roda os 72 testes (./mvnw verify)
+#   2. carga  -> sobe a aplicação de verdade, com PostgreSQL e Redis,
+#                e roda o k6 numa carga leve (teste de fumaça)
+#
+# O job "carga" só começa se o "testes" passar (needs: testes).
+# =====================================================================
+
+name: CI
+
+# ---------------------------------------------------------------------
+# QUANDO a esteira roda.
+#   pull_request -> em todo PR aberto contra a main (e a cada push no PR)
+#   push         -> quando algo entra na main (por exemplo, o merge do PR)
+# ---------------------------------------------------------------------
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Se você der dois pushes seguidos no mesmo PR, a execução antiga é
+# cancelada e só a mais nova continua. Economiza minutos de runner.
+# Exemplo de grupo gerado: "CI-refs/pull/7/merge".
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Permissão mínima: a esteira só precisa LER o código.
+# Princípio do menor privilégio: se um passo for comprometido,
+# o token dele não consegue escrever no repositório.
+permissions:
+  contents: read
+
+jobs:
+  # ===================================================================
+  # JOB 1: testes
+  # ===================================================================
+  testes:
+    name: testes
+    # ubuntu-latest já vem com o Docker instalado e ligado.
+    # É por isso que o Testcontainers funciona aqui sem configurar nada:
+    # cada teste de integração sobe um PostgreSQL e um Redis em container.
+    runs-on: ubuntu-latest
+    # Trava de segurança: se algo travar, o job morre em 15 minutos
+    # (o padrão do GitHub é 6 horas).
+    timeout-minutes: 15
+    steps:
+      # Baixa o código do commit que disparou a esteira.
+      - name: Baixar o código
+        uses: actions/checkout@v7
+
+      # Instala o JDK 25 (Temurin, o mesmo da sua máquina).
+      # cache: maven -> guarda a pasta ~/.m2 entre execuções, chaveada pelo
+      # pom.xml. Na 1ª vez baixa tudo (~1 min); nas próximas, quase nada.
+      - name: Instalar o Java 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      # -B = "batch mode": sem cores e sem barra de progresso, log mais limpo.
+      # verify = compila, roda os testes e as checagens (como o enforcer).
+      - name: Compilar e rodar os testes
+        run: ./mvnw -B verify
+
+      # Se algum teste falhar, guarda os relatórios do Surefire como
+      # "artefato" (um zip que aparece no fim da página da execução).
+      # if: failure() -> esse passo só roda quando um passo anterior falhou.
+      - name: Guardar os relatórios dos testes
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: relatorios-testes
+          path: target/surefire-reports/
+          retention-days: 7
+
+  # ===================================================================
+  # JOB 2: carga (teste de fumaça com k6)
+  #
+  # "Fumaça" = um teste rápido que só confirma que nada pegou fogo.
+  # Não é para medir desempenho (o runner é uma VM compartilhada e
+  # varia muito), e sim para pegar regressões grosseiras, por exemplo:
+  #   - alguém trocou o 302 por 200 -> o check "status 302" falha
+  #   - alguém pôs um Thread.sleep(100) no redirect -> o p95 passa de 50 ms
+  #   - a aplicação nem sobe com PostgreSQL e Redis reais
+  # ===================================================================
+  carga:
+    name: carga
+    needs: testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # -----------------------------------------------------------------
+    # SERVICES: containers que o GitHub sobe ANTES dos steps e derruba
+    # no final. É o equivalente do compose.yaml dentro da esteira.
+    # "ports: 5432:5432" publica a porta no runner, então a aplicação
+    # enxerga o banco em localhost:5432.
+    # "options" com health-cmd faz o GitHub ESPERAR o container ficar
+    # saudável antes de seguir (igual ao healthcheck do compose.yaml).
+    # -----------------------------------------------------------------
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: encurtador
+          POSTGRES_USER: encurtador
+          # Senha fictícia, só existe dentro desta VM descartável.
+          POSTGRES_PASSWORD: encurtador
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U encurtador -d encurtador"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    # -----------------------------------------------------------------
+    # Variáveis de ambiente para TODOS os steps deste job.
+    # O Spring converte o nome: SPRING_DATASOURCE_URL -> spring.datasource.url
+    # (é o "relaxed binding": maiúsculas e _ viram minúsculas e .).
+    #
+    # Por que precisa disso aqui e na sua máquina não?
+    # Na sua máquina, o Docker Compose Support (dependência
+    # spring-boot-docker-compose) descobre o banco sozinho.
+    # Essa dependência é "optional", e o plugin do Spring Boot NÃO a põe
+    # no .jar final. Então o .jar precisa ser apontado para o banco,
+    # exatamente como seria em produção.
+    # -----------------------------------------------------------------
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/encurtador
+      SPRING_DATASOURCE_USERNAME: encurtador
+      SPRING_DATASOURCE_PASSWORD: encurtador
+      SPRING_DATA_REDIS_HOST: localhost
+      SPRING_DATA_REDIS_PORT: '6379'
+      # Sem isso, o setup do k6 (200 POSTs do mesmo IP) bateria no
+      # limite de 10 por minuto e o teste abortaria com 429.
+      ENCURTADOR_LIMITE_ATIVO: 'false'
+
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v7
+
+      - name: Instalar o Java 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      # Gera o .jar sem rodar os testes de novo: eles já passaram no
+      # job anterior. Resultado: target/encurtador-0.0.1-SNAPSHOT.jar
+      - name: Gerar o .jar
+        run: ./mvnw -B -DskipTests package
+
+      # Sobe a aplicação EM SEGUNDO PLANO:
+      #   nohup ... &   -> roda solta, o step termina e ela continua viva
+      #   > app.log 2>&1 -> manda saída e erros para um arquivo
+      - name: Subir a aplicação
+        run: nohup java -jar target/encurtador-0.0.1-SNAPSHOT.jar > app.log 2>&1 &
+
+      # Espera a aplicação responder antes de disparar a carga.
+      # O curl tenta 30 vezes, de 2 em 2 s (até ~1 min):
+      #   --retry-connrefused -> trata "conexão recusada" (app subindo) como
+      #                          algo que vale tentar de novo
+      #   -f -> falha se o HTTP for 4xx/5xx (ex.: 503 com o Redis DOWN)
+      # Usa o /actuator/health completo: só passa com banco E Redis UP.
+      - name: Esperar a aplicação ficar saudável
+        run: |
+          curl --retry 30 --retry-delay 2 --retry-connrefused -fsS \
+               http://localhost:8080/actuator/health
+          echo
+
+      # Instala o k6 no runner (action oficial da Grafana).
+      - name: Instalar o k6
+        uses: grafana/setup-k6-action@v1
+
+      # Carga leve: 100 req/s por 20 s, depois dos 15 s de aquecimento.
+      # Os thresholds do script (p95 < 50 ms, > 99% de 302, < 1% de erro)
+      # viram o critério de aprovação: se um falhar, o k6 sai com código
+      # diferente de 0 e o job fica vermelho.
+      - name: Teste de fumaça com k6
+        run: k6 run -e CENARIO=ci -e TAXA=100 -e DURACAO=20s carga/redirecionar.js
+
+      # Guarda o resumo do k6 e o log da aplicação, passando ou falhando.
+      # if: always() -> roda mesmo se o k6 tiver falhado (é aí que mais
+      # precisamos do log).
+      - name: Guardar o resultado e o log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: resultado-carga
+          path: |
+            carga/resultados/ci.json
+            app.log
+          retention-days: 7
